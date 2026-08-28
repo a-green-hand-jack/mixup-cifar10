@@ -1,244 +1,106 @@
-#!/usr/bin/env python3 -u
-# Copyright (c) 2017-present, Facebook, Inc.
-# All rights reserved.
-#
-# This source code is licensed under the license found in the LICENSE file in
-# the root directory of this source tree.
-from __future__ import print_function
-
-import argparse
-import csv
-import os
-
+#!/usr/bin/env python3
+"""Reproducible CIFAR-10 ResNet18 ERM/Mixup experiment runner."""
+import argparse, json, os, platform, random, tempfile, time
+from pathlib import Path
 import numpy as np
 import torch
-from torch.autograd import Variable
-import torch.backends.cudnn as cudnn
 import torch.nn as nn
 import torch.optim as optim
-import torchvision.transforms as transforms
+import torchvision
 import torchvision.datasets as datasets
-
+import torchvision.transforms as transforms
 import models
-from utils import progress_bar
 
-parser = argparse.ArgumentParser(description='PyTorch CIFAR10 Training')
-parser.add_argument('--lr', default=0.1, type=float, help='learning rate')
-parser.add_argument('--resume', '-r', action='store_true',
-                    help='resume from checkpoint')
-parser.add_argument('--model', default="ResNet18", type=str,
-                    help='model type (default: ResNet18)')
-parser.add_argument('--name', default='0', type=str, help='name of run')
-parser.add_argument('--seed', default=0, type=int, help='random seed')
-parser.add_argument('--batch-size', default=128, type=int, help='batch size')
-parser.add_argument('--epoch', default=200, type=int,
-                    help='total epochs to run')
-parser.add_argument('--no-augment', dest='augment', action='store_false',
-                    help='use standard augmentation (default: True)')
-parser.add_argument('--decay', default=1e-4, type=float, help='weight decay')
-parser.add_argument('--alpha', default=1., type=float,
-                    help='mixup interpolation coefficient (default: 1)')
-args = parser.parse_args()
+def arguments():
+    p = argparse.ArgumentParser()
+    p.add_argument("--variant", required=True, choices=("erm", "mixup-alpha-1"))
+    p.add_argument("--seed", required=True, type=int)
+    p.add_argument("--epochs", default=200, type=int)
+    p.add_argument("--batch-size", default=128, type=int)
+    p.add_argument("--workers", default=8, type=int)
+    p.add_argument("--preflight", action="store_true")
+    p.add_argument("--dry-run", action="store_true")
+    return p.parse_args()
 
-use_cuda = torch.cuda.is_available()
+def mixup(x, y, alpha):
+    if alpha <= 0:
+        return x, y, y, 1.0
+    lam = float(np.random.beta(alpha, alpha))
+    index = torch.randperm(x.size(0), device=x.device)
+    return lam*x + (1-lam)*x[index], y, y[index], lam
 
-best_acc = 0  # best test accuracy
-start_epoch = 0  # start from epoch 0 or last checkpoint epoch
+def data_loaders(root, batch_size, workers):
+    norm = transforms.Normalize((.4914,.4822,.4465),(.2023,.1994,.2010))
+    train_tx = transforms.Compose([transforms.RandomCrop(32,padding=4), transforms.RandomHorizontalFlip(), transforms.ToTensor(), norm])
+    test_tx = transforms.Compose([transforms.ToTensor(), norm])
+    train = datasets.CIFAR10(root, train=True, download=False, transform=train_tx)
+    test = datasets.CIFAR10(root, train=False, download=False, transform=test_tx)
+    return (torch.utils.data.DataLoader(train,batch_size=batch_size,shuffle=True,num_workers=workers,pin_memory=True),
+            torch.utils.data.DataLoader(test,batch_size=100,shuffle=False,num_workers=workers,pin_memory=True))
 
-if args.seed != 0:
-    torch.manual_seed(args.seed)
+def evaluate(model, loader, criterion, device):
+    model.eval(); loss_sum=0.; correct=total=0
+    with torch.no_grad():
+        for x,y in loader:
+            x,y=x.to(device),y.to(device); output=model(x)
+            loss_sum += criterion(output,y).item()*y.size(0)
+            correct += output.argmax(1).eq(y).sum().item(); total += y.size(0)
+    return 100.*correct/total, loss_sum/total
 
-# Data
-print('==> Preparing data..')
-if args.augment:
-    transform_train = transforms.Compose([
-        transforms.RandomCrop(32, padding=4),
-        transforms.RandomHorizontalFlip(),
-        transforms.ToTensor(),
-        transforms.Normalize((0.4914, 0.4822, 0.4465),
-                             (0.2023, 0.1994, 0.2010)),
-    ])
-else:
-    transform_train = transforms.Compose([
-        transforms.ToTensor(),
-        transforms.Normalize((0.4914, 0.4822, 0.4465),
-                             (0.2023, 0.1994, 0.2010)),
-    ])
+def emit(variant, seed, metrics, checkpoint):
+    path=Path(os.environ["AXIOM_RESULT_PATH"]); path.parent.mkdir(parents=True,exist_ok=True)
+    try:
+        prior=json.loads(path.read_text()) if path.exists() else {}
+    except (OSError,json.JSONDecodeError):
+        prior={}
+    if prior.get("transport") != "result.json-v1":
+        prior={"transport":"result.json-v1","results":[],"artifacts":[],"environment":{}}
+    results=[r for r in prior.get("results",[]) if (r.get("variant"),r.get("seed")) != (variant,seed)]
+    results.append({"variant":variant,"seed":seed,**metrics})
+    artifacts=[a for a in prior.get("artifacts",[]) if (a.get("variant"),a.get("seed")) != (variant,seed)]
+    artifacts.append({"variant":variant,"seed":seed,"kind":"checkpoint","path":str(checkpoint)})
+    environment=prior.get("environment") or {"transport":"axiom-environment-json-v1","python":platform.python_version(),"pytorch":torch.__version__,"torchvision":torchvision.__version__,"cuda":torch.version.cuda or "cpu"}
+    payload={"transport":"result.json-v1","results":results,"artifacts":artifacts,"environment":environment}
+    fd,tmp=tempfile.mkstemp(prefix=".axiom-result-",dir=path.parent)
+    try:
+        with os.fdopen(fd,"w") as f:
+            json.dump(payload,f,sort_keys=True); f.flush(); os.fsync(f.fileno())
+        os.replace(tmp,path)
+    finally:
+        if os.path.exists(tmp): os.unlink(tmp)
+    print("AXIOM_METRICS: "+json.dumps({"variant":variant,**metrics},sort_keys=True))
 
-
-transform_test = transforms.Compose([
-    transforms.ToTensor(),
-    transforms.Normalize((0.4914, 0.4822, 0.4465), (0.2023, 0.1994, 0.2010)),
-])
-
-trainset = datasets.CIFAR10(root='~/data', train=True, download=False,
-                            transform=transform_train)
-trainloader = torch.utils.data.DataLoader(trainset,
-                                          batch_size=args.batch_size,
-                                          shuffle=True, num_workers=8)
-
-testset = datasets.CIFAR10(root='~/data', train=False, download=False,
-                           transform=transform_test)
-testloader = torch.utils.data.DataLoader(testset, batch_size=100,
-                                         shuffle=False, num_workers=8)
-
-
-# Model
-if args.resume:
-    # Load checkpoint.
-    print('==> Resuming from checkpoint..')
-    assert os.path.isdir('checkpoint'), 'Error: no checkpoint directory found!'
-    checkpoint = torch.load('./checkpoint/ckpt.t7' + args.name + '_'
-                            + str(args.seed))
-    net = checkpoint['net']
-    best_acc = checkpoint['acc']
-    start_epoch = checkpoint['epoch'] + 1
-    rng_state = checkpoint['rng_state']
-    torch.set_rng_state(rng_state)
-else:
-    print('==> Building model..')
-    net = models.__dict__[args.model]()
-
-if not os.path.isdir('results'):
-    os.mkdir('results')
-logname = ('results/log_' + net.__class__.__name__ + '_' + args.name + '_'
-           + str(args.seed) + '.csv')
-
-if use_cuda:
-    net.cuda()
-    net = torch.nn.DataParallel(net)
-    print(torch.cuda.device_count())
-    cudnn.benchmark = True
-    print('Using CUDA..')
-
-criterion = nn.CrossEntropyLoss()
-optimizer = optim.SGD(net.parameters(), lr=args.lr, momentum=0.9,
-                      weight_decay=args.decay)
-
-
-def mixup_data(x, y, alpha=1.0, use_cuda=True):
-    '''Returns mixed inputs, pairs of targets, and lambda'''
-    if alpha > 0:
-        lam = np.random.beta(alpha, alpha)
+def main():
+    args=arguments(); random.seed(args.seed); np.random.seed(args.seed); torch.manual_seed(args.seed)
+    if torch.cuda.is_available(): torch.cuda.manual_seed_all(args.seed)
+    preflight=args.preflight or args.dry_run
+    device=torch.device("cpu" if preflight else ("cuda" if torch.cuda.is_available() else "cpu"))
+    started=time.monotonic(); model=models.ResNet18().to(device); criterion=nn.CrossEntropyLoss()
+    alpha=0. if args.variant=="erm" else 1.
+    if preflight:
+        model.eval()
+        with torch.no_grad():
+            x=torch.randn(2,3,32,32,device=device); y=torch.tensor([0,1],device=device)
+            x,left,right,lam=mixup(x,y,alpha); output=model(x)
+            test_loss=float((lam*criterion(output,left)+(1-lam)*criterion(output,right)).item())
+            accuracy=float(100.*output.argmax(1).eq(y).float().mean().item())
     else:
-        lam = 1
+        train_loader,test_loader=data_loaders(os.environ["AXIOM_DATASET_DIR"],args.batch_size,args.workers)
+        optimizer=optim.SGD(model.parameters(),lr=.1,momentum=.9,weight_decay=1e-4)
+        for epoch in range(args.epochs):
+            model.train()
+            if epoch in (100,150):
+                for group in optimizer.param_groups: group["lr"]*=.1
+            for x,y in train_loader:
+                x,y=x.to(device),y.to(device); x,left,right,lam=mixup(x,y,alpha)
+                optimizer.zero_grad(set_to_none=True); output=model(x)
+                loss=lam*criterion(output,left)+(1-lam)*criterion(output,right)
+                loss.backward(); optimizer.step()
+        accuracy,test_loss=evaluate(model,test_loader,criterion,device)
+    checkpoint_dir=Path(os.environ.get("AXIOM_CHECKPOINT_DIR","checkpoints")); checkpoint_dir.mkdir(parents=True,exist_ok=True)
+    checkpoint=checkpoint_dir/f"{args.variant}-seed-{args.seed}.pt"
+    torch.save({"variant":args.variant,"seed":args.seed,"model_state_dict":model.state_dict()},checkpoint)
+    metrics={"test_accuracy":accuracy,"test_loss":test_loss,"wall_time_seconds":float(time.monotonic()-started),"peak_vram_bytes":int(torch.cuda.max_memory_allocated() if device.type=="cuda" else 0)}
+    emit(args.variant,args.seed,metrics,checkpoint)
 
-    batch_size = x.size()[0]
-    if use_cuda:
-        index = torch.randperm(batch_size).cuda()
-    else:
-        index = torch.randperm(batch_size)
-
-    mixed_x = lam * x + (1 - lam) * x[index, :]
-    y_a, y_b = y, y[index]
-    return mixed_x, y_a, y_b, lam
-
-
-def mixup_criterion(criterion, pred, y_a, y_b, lam):
-    return lam * criterion(pred, y_a) + (1 - lam) * criterion(pred, y_b)
-
-
-def train(epoch):
-    print('\nEpoch: %d' % epoch)
-    net.train()
-    train_loss = 0
-    reg_loss = 0
-    correct = 0
-    total = 0
-    for batch_idx, (inputs, targets) in enumerate(trainloader):
-        if use_cuda:
-            inputs, targets = inputs.cuda(), targets.cuda()
-
-        inputs, targets_a, targets_b, lam = mixup_data(inputs, targets,
-                                                       args.alpha, use_cuda)
-        inputs, targets_a, targets_b = map(Variable, (inputs,
-                                                      targets_a, targets_b))
-        outputs = net(inputs)
-        loss = mixup_criterion(criterion, outputs, targets_a, targets_b, lam)
-        train_loss += loss.data[0]
-        _, predicted = torch.max(outputs.data, 1)
-        total += targets.size(0)
-        correct += (lam * predicted.eq(targets_a.data).cpu().sum().float()
-                    + (1 - lam) * predicted.eq(targets_b.data).cpu().sum().float())
-
-        optimizer.zero_grad()
-        loss.backward()
-        optimizer.step()
-
-        progress_bar(batch_idx, len(trainloader),
-                     'Loss: %.3f | Reg: %.5f | Acc: %.3f%% (%d/%d)'
-                     % (train_loss/(batch_idx+1), reg_loss/(batch_idx+1),
-                        100.*correct/total, correct, total))
-    return (train_loss/batch_idx, reg_loss/batch_idx, 100.*correct/total)
-
-
-def test(epoch):
-    global best_acc
-    net.eval()
-    test_loss = 0
-    correct = 0
-    total = 0
-    for batch_idx, (inputs, targets) in enumerate(testloader):
-        if use_cuda:
-            inputs, targets = inputs.cuda(), targets.cuda()
-        inputs, targets = Variable(inputs, volatile=True), Variable(targets)
-        outputs = net(inputs)
-        loss = criterion(outputs, targets)
-
-        test_loss += loss.data[0]
-        _, predicted = torch.max(outputs.data, 1)
-        total += targets.size(0)
-        correct += predicted.eq(targets.data).cpu().sum()
-
-        progress_bar(batch_idx, len(testloader),
-                     'Loss: %.3f | Acc: %.3f%% (%d/%d)'
-                     % (test_loss/(batch_idx+1), 100.*correct/total,
-                        correct, total))
-    acc = 100.*correct/total
-    if epoch == start_epoch + args.epoch - 1 or acc > best_acc:
-        checkpoint(acc, epoch)
-    if acc > best_acc:
-        best_acc = acc
-    return (test_loss/batch_idx, 100.*correct/total)
-
-
-def checkpoint(acc, epoch):
-    # Save checkpoint.
-    print('Saving..')
-    state = {
-        'net': net,
-        'acc': acc,
-        'epoch': epoch,
-        'rng_state': torch.get_rng_state()
-    }
-    if not os.path.isdir('checkpoint'):
-        os.mkdir('checkpoint')
-    torch.save(state, './checkpoint/ckpt.t7' + args.name + '_'
-               + str(args.seed))
-
-
-def adjust_learning_rate(optimizer, epoch):
-    """decrease the learning rate at 100 and 150 epoch"""
-    lr = args.lr
-    if epoch >= 100:
-        lr /= 10
-    if epoch >= 150:
-        lr /= 10
-    for param_group in optimizer.param_groups:
-        param_group['lr'] = lr
-
-
-if not os.path.exists(logname):
-    with open(logname, 'w') as logfile:
-        logwriter = csv.writer(logfile, delimiter=',')
-        logwriter.writerow(['epoch', 'train loss', 'reg loss', 'train acc',
-                            'test loss', 'test acc'])
-
-for epoch in range(start_epoch, args.epoch):
-    train_loss, reg_loss, train_acc = train(epoch)
-    test_loss, test_acc = test(epoch)
-    adjust_learning_rate(optimizer, epoch)
-    with open(logname, 'a') as logfile:
-        logwriter = csv.writer(logfile, delimiter=',')
-        logwriter.writerow([epoch, train_loss, reg_loss, train_acc, test_loss,
-                            test_acc])
+if __name__ == "__main__": main()
