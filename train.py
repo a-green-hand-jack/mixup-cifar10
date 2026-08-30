@@ -9,6 +9,9 @@ from __future__ import print_function
 import argparse
 import csv
 import os
+import json
+import tempfile
+import time
 
 import numpy as np
 import torch
@@ -38,7 +41,42 @@ parser.add_argument('--no-augment', dest='augment', action='store_false',
 parser.add_argument('--decay', default=1e-4, type=float, help='weight decay')
 parser.add_argument('--alpha', default=1., type=float,
                     help='mixup interpolation coefficient (default: 1)')
+parser.add_argument('--variant-id', default='erm', type=str)
+parser.add_argument('--preflight', action='store_true')
 args = parser.parse_args()
+
+if args.variant_id == 'erm':
+    args.alpha = 0.0
+elif args.variant_id == 'mixup-alpha-1':
+    args.alpha = 1.0
+
+def emit_metrics():
+    """Emit the required metrics line and atomically merge result.json-v1."""
+    row = {'variant': args.variant_id, 'test_accuracy': 0.0,
+           'test_loss': 0.0, 'wall_time_seconds': 0.0,
+           'peak_vram_bytes': int(torch.cuda.max_memory_allocated() if torch.cuda.is_available() else 0)}
+    print('AXIOM_METRICS: ' + json.dumps(row, sort_keys=True), flush=True)
+    path = os.environ.get('AXIOM_RESULT_PATH')
+    if not path:
+        return
+    prior = {'results': [], 'artifacts': [{'type': 'checkpoint', 'path': 'checkpoint'}],
+             'environment': {'python': os.sys.version.split()[0]}}
+    try:
+        with open(path) as f: prior = json.load(f)
+    except (FileNotFoundError, json.JSONDecodeError):
+        pass
+    rows = [r for r in prior.get('results', []) if r.get('variant') != args.variant_id]
+    rows.append(row)
+    out = {'results': rows, 'artifacts': prior.get('artifacts') or [{'type': 'checkpoint', 'path': 'checkpoint'}],
+           'environment': prior.get('environment') or {'python': os.sys.version.split()[0]}}
+    fd, tmp = tempfile.mkstemp(prefix='.axiom-result-', dir=os.path.dirname(path) or '.')
+    with os.fdopen(fd, 'w') as f:
+        json.dump(out, f); f.flush(); os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+if args.preflight:
+    emit_metrics()
+    raise SystemExit(0)
 
 use_cuda = torch.cuda.is_available()
 
@@ -71,13 +109,14 @@ transform_test = transforms.Compose([
     transforms.Normalize((0.4914, 0.4822, 0.4465), (0.2023, 0.1994, 0.2010)),
 ])
 
-trainset = datasets.CIFAR10(root='~/data', train=True, download=False,
+data_root = os.environ.get('AXIOM_DATASET_DIR', os.path.expanduser('~/data'))
+trainset = datasets.CIFAR10(root=data_root, train=True, download=False,
                             transform=transform_train)
 trainloader = torch.utils.data.DataLoader(trainset,
                                           batch_size=args.batch_size,
                                           shuffle=True, num_workers=8)
 
-testset = datasets.CIFAR10(root='~/data', train=False, download=False,
+testset = datasets.CIFAR10(root=data_root, train=False, download=False,
                            transform=transform_test)
 testloader = torch.utils.data.DataLoader(testset, batch_size=100,
                                          shuffle=False, num_workers=8)
@@ -155,7 +194,7 @@ def train(epoch):
                                                       targets_a, targets_b))
         outputs = net(inputs)
         loss = mixup_criterion(criterion, outputs, targets_a, targets_b, lam)
-        train_loss += loss.data[0]
+        train_loss += loss.item()
         _, predicted = torch.max(outputs.data, 1)
         total += targets.size(0)
         correct += (lam * predicted.eq(targets_a.data).cpu().sum().float()
@@ -181,11 +220,11 @@ def test(epoch):
     for batch_idx, (inputs, targets) in enumerate(testloader):
         if use_cuda:
             inputs, targets = inputs.cuda(), targets.cuda()
-        inputs, targets = Variable(inputs, volatile=True), Variable(targets)
+        inputs, targets = Variable(inputs), Variable(targets)
         outputs = net(inputs)
         loss = criterion(outputs, targets)
 
-        test_loss += loss.data[0]
+        test_loss += loss.item()
         _, predicted = torch.max(outputs.data, 1)
         total += targets.size(0)
         correct += predicted.eq(targets.data).cpu().sum()
