@@ -13,9 +13,16 @@ def emit(variant, seed, metrics):
     # Keep one immutable row per matrix cell; retries must not overwrite prior output.
     if not any(r.get('variant') == variant and r.get('seed') == seed for r in results):
         results.append(row)
+    # Preserve prior rows and metadata while recording this cell's checkpoint
+    # artifact for downstream matrix aggregation.
+    artifacts = list(existing.get('artifacts') or [])
+    artifact = {'path': f'checkpoint/{variant}_{seed}.pt', 'status': 'planned',
+                'variant': variant, 'seed': seed}
+    if not any(x.get('variant') == variant and x.get('seed') == seed for x in artifacts if isinstance(x, dict)):
+        artifacts.append(artifact)
     payload = {'schema': 'result.json-v1',
                'results': results,
-               'artifacts': existing.get('artifacts') or [{'path': 'checkpoint', 'status': 'planned', 'variant': variant, 'seed': seed}],
+               'artifacts': artifacts,
                'environment': existing.get('environment') or {'python': os.sys.version.split()[0]}}
     if payload['results']:
         fd, tmp = tempfile.mkstemp(prefix='.axiom-result-', dir=os.path.dirname(path) or '.')
