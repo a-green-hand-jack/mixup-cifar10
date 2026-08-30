@@ -39,12 +39,47 @@ parser.add_argument('--epoch', default=200, type=int,
 parser.add_argument('--no-augment', dest='augment', action='store_false',
                     help='use standard augmentation (default: True)')
 parser.add_argument('--decay', default=1e-4, type=float, help='weight decay')
-parser.add_argument('--alpha', default=1., type=float,
+parser.add_argument('--alpha', default=None, type=float,
                     help='mixup interpolation coefficient (default: 1)')
 parser.add_argument('--data-root', default=os.path.expanduser('~/data'))
-parser.add_argument('--variant', default='erm')
+parser.add_argument('--variant', choices=('erm', 'mixup-alpha-1'), default='erm')
 parser.add_argument('--preflight', action='store_true')
 args = parser.parse_args()
+if args.alpha is None:
+    args.alpha = 0.0 if args.variant == 'erm' else 1.0
+
+# CPU-only preflight validates argument wiring and the result contract without
+# requiring the CIFAR archive or initializing a training run.
+if args.preflight:
+    result_path = os.environ.get('AXIOM_RESULT_PATH')
+    if result_path:
+        row = {
+            'variant': args.variant,
+            'seed': args.seed,
+            'test_accuracy': 0.0,
+            'test_loss': 0.0,
+            'wall_time_seconds': 0.0,
+            'peak_vram_bytes': 0,
+        }
+        payload = {'results': [row], 'artifacts': ['preflight'],
+                   'environment': {'python': os.sys.version}}
+        if os.path.exists(result_path):
+            try:
+                with open(result_path) as handle:
+                    previous = json.load(handle)
+                if isinstance(previous, dict):
+                    payload['results'] = list(previous.get('results') or []) + [row]
+                    payload['artifacts'] = previous.get('artifacts') or ['preflight']
+                    payload['environment'] = previous.get('environment') or payload['environment']
+            except (OSError, ValueError, TypeError):
+                pass
+        directory = os.path.dirname(result_path) or '.'
+        fd, temporary = tempfile.mkstemp(prefix='.axiom-result-', dir=directory)
+        with os.fdopen(fd, 'w') as handle:
+            json.dump(payload, handle)
+        os.replace(temporary, result_path)
+        print('AXIOM_METRICS: ' + json.dumps(row, sort_keys=True), flush=True)
+    raise SystemExit(0)
 
 use_cuda = torch.cuda.is_available()
 
