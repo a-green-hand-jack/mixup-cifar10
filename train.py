@@ -49,8 +49,10 @@ if args.variant == 'erm':
     args.alpha = 0.0
 
 def emit_preflight():
-    path = os.environ.get('AXIOM_RESULT_PATH', 'result.json')
-    row = {'variant': args.variant, 'test_accuracy': 0.0, 'test_loss': 0.0,
+    path = os.environ.get('AXIOM_RESULT_PATH')
+    if not path:
+        raise RuntimeError('AXIOM_RESULT_PATH is required')
+    row = {'variant': args.variant, 'seed': args.seed, 'test_accuracy': 0.0, 'test_loss': 0.0,
            'wall_time_seconds': 0.0, 'peak_vram_bytes': 0}
     payload = {'results': [], 'artifacts': [{'path': 'checkpoint'}],
                'environment': {'python': os.sys.version}}
@@ -61,7 +63,10 @@ def emit_preflight():
     except (OSError, ValueError):
         pass
     rows = payload.get('results') or []
-    rows = [r for r in rows if r.get('variant') != args.variant] + [row]
+    # A matrix invocation owns one (variant, seed) row and must retain prior rows.
+    rows = [r for r in rows if not (r.get('variant') == args.variant and r.get('seed') == args.seed)] + [row]
+    payload['artifacts'] = payload.get('artifacts') or [{'path': 'checkpoint'}]
+    payload['environment'] = payload.get('environment') or {'python': os.sys.version}
     payload['results'] = rows
     d = os.path.dirname(os.path.abspath(path)) or '.'
     fd, tmp = tempfile.mkstemp(prefix='.axiom-', dir=d)
@@ -105,13 +110,14 @@ transform_test = transforms.Compose([
     transforms.Normalize((0.4914, 0.4822, 0.4465), (0.2023, 0.1994, 0.2010)),
 ])
 
-trainset = datasets.CIFAR10(root='~/data', train=True, download=False,
+dataset_root = os.environ.get('AXIOM_DATASET_DIR', os.path.expanduser('~/data'))
+trainset = datasets.CIFAR10(root=dataset_root, train=True, download=False,
                             transform=transform_train)
 trainloader = torch.utils.data.DataLoader(trainset,
                                           batch_size=args.batch_size,
                                           shuffle=True, num_workers=8)
 
-testset = datasets.CIFAR10(root='~/data', train=False, download=False,
+testset = datasets.CIFAR10(root=dataset_root, train=False, download=False,
                            transform=transform_test)
 testloader = torch.utils.data.DataLoader(testset, batch_size=100,
                                          shuffle=False, num_workers=8)
@@ -189,7 +195,7 @@ def train(epoch):
                                                       targets_a, targets_b))
         outputs = net(inputs)
         loss = mixup_criterion(criterion, outputs, targets_a, targets_b, lam)
-        train_loss += loss.data[0]
+        train_loss += loss.item()
         _, predicted = torch.max(outputs.data, 1)
         total += targets.size(0)
         correct += (lam * predicted.eq(targets_a.data).cpu().sum().float()
@@ -215,11 +221,11 @@ def test(epoch):
     for batch_idx, (inputs, targets) in enumerate(testloader):
         if use_cuda:
             inputs, targets = inputs.cuda(), targets.cuda()
-        inputs, targets = Variable(inputs, volatile=True), Variable(targets)
+        inputs, targets = Variable(inputs), Variable(targets)
         outputs = net(inputs)
         loss = criterion(outputs, targets)
 
-        test_loss += loss.data[0]
+        test_loss += loss.item()
         _, predicted = torch.max(outputs.data, 1)
         total += targets.size(0)
         correct += predicted.eq(targets.data).cpu().sum()
