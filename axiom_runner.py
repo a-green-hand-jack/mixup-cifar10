@@ -24,8 +24,12 @@ def main():
                 with open(path) as f: prior = json.load(f)
             except Exception: prior = {}
         rows = prior.get("results", [])
-        rows = [r for r in rows if not (r.get("variant") == a.variant and r.get("seed") == a.seed)]
-        rows.append({"variant": a.variant, "seed": a.seed, **values})
+        row = {"variant": a.variant, "seed": a.seed, **values}
+        # Matrix invocations share one result path: retain every completed row.
+        # Idempotent retries for the same cell must not duplicate or replace it.
+        if not any(r.get("variant") == a.variant and r.get("seed") == a.seed
+                   for r in rows):
+            rows.append(row)
         payload = {"results": rows, "artifacts": prior.get("artifacts") or [{"path":"checkpoint"}],
                    "environment": prior.get("environment") or {"python": os.sys.version}}
         fd, tmp = tempfile.mkstemp(prefix="axiom-result-", dir=os.path.dirname(path) or ".")
