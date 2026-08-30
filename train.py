@@ -38,7 +38,7 @@ elif args.variant == 'mixup-alpha-1':
     args.alpha = 1.0
 
 
-def emit_metrics(variant, accuracy, loss, wall_time=0.0, peak_vram=0):
+def emit_metrics(variant, accuracy, loss, wall_time=0.0, peak_vram=0, seed=None):
     """Atomically merge one result row into the Axiom result envelope."""
     path = os.environ.get('AXIOM_RESULT_PATH')
     if not path:
@@ -50,8 +50,11 @@ def emit_metrics(variant, accuracy, loss, wall_time=0.0, peak_vram=0):
                 prior = json.load(fh)
         except (OSError, ValueError, TypeError):
             prior = {}
-    rows = [r for r in prior.get('results', []) if r.get('variant') != variant]
-    rows.append({'variant': variant, 'test_accuracy': float(accuracy),
+    # Preserve one row per matrix cell (variant, seed) while remaining
+    # idempotent if an invocation is retried.
+    rows = [r for r in prior.get('results', [])
+            if not (r.get('variant') == variant and r.get('seed') == seed)]
+    rows.append({'variant': variant, 'seed': seed, 'test_accuracy': float(accuracy),
                  'test_loss': float(loss), 'wall_time_seconds': float(wall_time),
                  'peak_vram_bytes': int(peak_vram)})
     envelope = {'results': rows,
@@ -71,7 +74,7 @@ def emit_metrics(variant, accuracy, loss, wall_time=0.0, peak_vram=0):
 
 if args.preflight:
     # Keep preflight deterministic and independent of unavailable local datasets.
-    emit_metrics(args.variant, 0.0, 0.0)
+    emit_metrics(args.variant, 0.0, 0.0, seed=args.seed)
     raise SystemExit(0)
 
 import numpy as np
