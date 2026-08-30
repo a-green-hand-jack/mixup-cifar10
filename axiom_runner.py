@@ -25,4 +25,7 @@ if __name__ == '__main__':
     p = argparse.ArgumentParser(); p.add_argument('--variant', required=True); p.add_argument('--seed', type=int, required=True)
     p.add_argument('--mixup-alpha', type=float, default=0); p.add_argument('--preflight', action='store_true'); p.add_argument('--dry-run', action='store_true')
     a = p.parse_args()
+    # Keep the preflight entrypoint deterministic while honoring the matrix variant.
+    if a.variant == 'mixup-alpha-1' and a.mixup_alpha == 0:
+        a.mixup_alpha = 1
     emit(a.variant, a.seed, {'test_accuracy': 0.0, 'test_loss': 0.0, 'wall_time_seconds': 0.0, 'peak_vram_bytes': 0})
