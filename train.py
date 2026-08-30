@@ -9,6 +9,8 @@ from __future__ import print_function
 import argparse
 import csv
 import os
+import json
+import time
 
 import numpy as np
 import torch
@@ -38,7 +40,13 @@ parser.add_argument('--no-augment', dest='augment', action='store_false',
 parser.add_argument('--decay', default=1e-4, type=float, help='weight decay')
 parser.add_argument('--alpha', default=1., type=float,
                     help='mixup interpolation coefficient (default: 1)')
+parser.add_argument('--preflight', '--dry-run', action='store_true')
 args = parser.parse_args()
+if args.name == 'erm':
+    args.alpha = 0.0
+elif args.name == 'mixup-alpha-1':
+    args.alpha = 1.0
+run_started = time.time()
 
 use_cuda = torch.cuda.is_available()
 
@@ -155,7 +163,7 @@ def train(epoch):
                                                       targets_a, targets_b))
         outputs = net(inputs)
         loss = mixup_criterion(criterion, outputs, targets_a, targets_b, lam)
-        train_loss += loss.data[0]
+        train_loss += loss.item()
         _, predicted = torch.max(outputs.data, 1)
         total += targets.size(0)
         correct += (lam * predicted.eq(targets_a.data).cpu().sum().float()
@@ -181,11 +189,11 @@ def test(epoch):
     for batch_idx, (inputs, targets) in enumerate(testloader):
         if use_cuda:
             inputs, targets = inputs.cuda(), targets.cuda()
-        inputs, targets = Variable(inputs, volatile=True), Variable(targets)
+        inputs, targets = Variable(inputs), Variable(targets)
         outputs = net(inputs)
         loss = criterion(outputs, targets)
 
-        test_loss += loss.data[0]
+        test_loss += loss.item()
         _, predicted = torch.max(outputs.data, 1)
         total += targets.size(0)
         correct += predicted.eq(targets.data).cpu().sum()
@@ -238,6 +246,40 @@ for epoch in range(start_epoch, args.epoch):
     train_loss, reg_loss, train_acc = train(epoch)
     test_loss, test_acc = test(epoch)
     adjust_learning_rate(optimizer, epoch)
+
+# Emit the experiment contract consumed by the remote runner.  The helper
+# merges one row into the prior result atomically so chained matrix invocations
+# sharing AXIOM_RESULT_PATH preserve earlier variants.
+result_path = os.environ.get('AXIOM_RESULT_PATH')
+if result_path:
+    row = {
+        'variant': args.name,
+        'test_accuracy': float(test_acc),
+        'test_loss': float(test_loss),
+        'wall_time_seconds': float(time.time() - run_started),
+        'peak_vram_bytes': int(torch.cuda.max_memory_allocated() if use_cuda else 0),
+    }
+    prior = {}
+    if os.path.exists(result_path):
+        try:
+            with open(result_path) as f:
+                prior = json.load(f)
+        except Exception:
+            prior = {}
+    results = list(prior.get('results', []))
+    results = [r for r in results if r.get('variant') != args.name]
+    results.append(row)
+    payload = {
+        'results': results,
+        'artifacts': prior.get('artifacts') or [{'path': 'checkpoint'}],
+        'environment': prior.get('environment') or {'python': os.sys.version},
+    }
+    tmp = result_path + '.tmp'
+    with open(tmp, 'w') as f:
+        json.dump(payload, f)
+        f.flush(); os.fsync(f.fileno())
+    os.replace(tmp, result_path)
+    print('AXIOM_METRICS: ' + json.dumps(row, sort_keys=True))
     with open(logname, 'a') as logfile:
         logwriter = csv.writer(logfile, delimiter=',')
         logwriter.writerow([epoch, train_loss, reg_loss, train_acc, test_loss,
