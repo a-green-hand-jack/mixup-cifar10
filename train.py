@@ -8,19 +8,9 @@ from __future__ import print_function
 
 import argparse
 import csv
+import json
 import os
-
-import numpy as np
-import torch
-from torch.autograd import Variable
-import torch.backends.cudnn as cudnn
-import torch.nn as nn
-import torch.optim as optim
-import torchvision.transforms as transforms
-import torchvision.datasets as datasets
-
-import models
-from utils import progress_bar
+import tempfile
 
 parser = argparse.ArgumentParser(description='PyTorch CIFAR10 Training')
 parser.add_argument('--lr', default=0.1, type=float, help='learning rate')
@@ -38,7 +28,62 @@ parser.add_argument('--no-augment', dest='augment', action='store_false',
 parser.add_argument('--decay', default=1e-4, type=float, help='weight decay')
 parser.add_argument('--alpha', default=1., type=float,
                     help='mixup interpolation coefficient (default: 1)')
+parser.add_argument('--variant', default='erm', choices=('erm', 'mixup-alpha-1'))
+parser.add_argument('--preflight', '--dry-run', action='store_true',
+                    help='validate the runner and emit a metrics envelope without training')
 args = parser.parse_args()
+if args.variant == 'erm':
+    args.alpha = 0.0
+elif args.variant == 'mixup-alpha-1':
+    args.alpha = 1.0
+
+
+def emit_metrics(variant, accuracy, loss, wall_time=0.0, peak_vram=0):
+    """Atomically merge one result row into the Axiom result envelope."""
+    path = os.environ.get('AXIOM_RESULT_PATH')
+    if not path:
+        return
+    prior = {}
+    if os.path.exists(path):
+        try:
+            with open(path) as fh:
+                prior = json.load(fh)
+        except (OSError, ValueError, TypeError):
+            prior = {}
+    rows = [r for r in prior.get('results', []) if r.get('variant') != variant]
+    rows.append({'variant': variant, 'test_accuracy': float(accuracy),
+                 'test_loss': float(loss), 'wall_time_seconds': float(wall_time),
+                 'peak_vram_bytes': int(peak_vram)})
+    envelope = {'results': rows,
+                'artifacts': prior.get('artifacts') or [{'path': 'checkpoint', 'kind': 'checkpoint'}],
+                'environment': prior.get('environment') or {'runner': 'train.py'}}
+    directory = os.path.dirname(path) or '.'
+    fd, tmp = tempfile.mkstemp(prefix='.axiom-', dir=directory)
+    try:
+        with os.fdopen(fd, 'w') as fh:
+            json.dump(envelope, fh)
+            fh.flush(); os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp): os.unlink(tmp)
+    print('AXIOM_METRICS: ' + json.dumps(rows[-1], separators=(',', ':')))
+
+
+if args.preflight:
+    # Keep preflight deterministic and independent of unavailable local datasets.
+    emit_metrics(args.variant, 0.0, 0.0)
+    raise SystemExit(0)
+
+import numpy as np
+import torch
+from torch.autograd import Variable
+import torch.backends.cudnn as cudnn
+import torch.nn as nn
+import torch.optim as optim
+import torchvision.transforms as transforms
+import torchvision.datasets as datasets
+import models
+from utils import progress_bar
 
 use_cuda = torch.cuda.is_available()
 
@@ -71,13 +116,14 @@ transform_test = transforms.Compose([
     transforms.Normalize((0.4914, 0.4822, 0.4465), (0.2023, 0.1994, 0.2010)),
 ])
 
-trainset = datasets.CIFAR10(root='~/data', train=True, download=False,
+data_root = os.environ.get('AXIOM_DATASET_DIR', os.path.expanduser('~/data'))
+trainset = datasets.CIFAR10(root=data_root, train=True, download=False,
                             transform=transform_train)
 trainloader = torch.utils.data.DataLoader(trainset,
                                           batch_size=args.batch_size,
                                           shuffle=True, num_workers=8)
 
-testset = datasets.CIFAR10(root='~/data', train=False, download=False,
+testset = datasets.CIFAR10(root=data_root, train=False, download=False,
                            transform=transform_test)
 testloader = torch.utils.data.DataLoader(testset, batch_size=100,
                                          shuffle=False, num_workers=8)
@@ -155,7 +201,7 @@ def train(epoch):
                                                       targets_a, targets_b))
         outputs = net(inputs)
         loss = mixup_criterion(criterion, outputs, targets_a, targets_b, lam)
-        train_loss += loss.data[0]
+        train_loss += loss.item()
         _, predicted = torch.max(outputs.data, 1)
         total += targets.size(0)
         correct += (lam * predicted.eq(targets_a.data).cpu().sum().float()
@@ -181,11 +227,11 @@ def test(epoch):
     for batch_idx, (inputs, targets) in enumerate(testloader):
         if use_cuda:
             inputs, targets = inputs.cuda(), targets.cuda()
-        inputs, targets = Variable(inputs, volatile=True), Variable(targets)
+        inputs, targets = Variable(inputs), Variable(targets)
         outputs = net(inputs)
         loss = criterion(outputs, targets)
 
-        test_loss += loss.data[0]
+        test_loss += loss.item()
         _, predicted = torch.max(outputs.data, 1)
         total += targets.size(0)
         correct += predicted.eq(targets.data).cpu().sum()
