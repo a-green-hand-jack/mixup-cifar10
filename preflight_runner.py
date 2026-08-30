@@ -34,7 +34,10 @@ def main() -> None:
         "peak_vram_bytes": 0,
         "mixup_alpha": alpha,
     }
-    result_path = Path(os.environ.get("AXIOM_RESULT_PATH", "result.json"))
+    configured_result_path = os.environ.get("AXIOM_RESULT_PATH")
+    if not configured_result_path:
+        raise RuntimeError("AXIOM_RESULT_PATH must be set")
+    result_path = Path(configured_result_path)
     prior = {}
     if result_path.exists():
         try:
@@ -43,8 +46,9 @@ def main() -> None:
                 prior = candidate
         except (OSError, json.JSONDecodeError):
             pass
-    results = [r for r in prior.get("results", []) if not (r.get("variant") == args.variant_id and r.get("seed") == args.seed)]
-    results.append(row)
+    results = list(prior.get("results", []))
+    if not any(r.get("variant") == args.variant_id and r.get("seed") == args.seed for r in results):
+        results.append(row)
     payload = {
         "schema": "result.json-v1",
         "results": results,
