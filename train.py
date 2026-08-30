@@ -38,7 +38,28 @@ parser.add_argument('--no-augment', dest='augment', action='store_false',
 parser.add_argument('--decay', default=1e-4, type=float, help='weight decay')
 parser.add_argument('--alpha', default=1., type=float,
                     help='mixup interpolation coefficient (default: 1)')
+parser.add_argument('--variant', default='erm', type=str)
+parser.add_argument('--preflight', action='store_true')
 args = parser.parse_args()
+
+def emit_preflight():
+    """Emit a result.json-v1 record for remote validation."""
+    result_path = os.environ.get('AXIOM_RESULT_PATH', 'result.json')
+    row = {'variant': args.variant, 'test_accuracy': 0.0,
+           'test_loss': 0.0, 'wall_time_seconds': 0.0,
+           'peak_vram_bytes': 0}
+    payload = {'results': [row], 'artifacts': [{'path': 'preflight-checkpoint', 'status': 'planned'}],
+               'environment': {'variant': args.variant, 'seed': args.seed}}
+    tmp = result_path + '.tmp'
+    with open(tmp, 'w') as fh:
+        import json
+        json.dump(payload, fh)
+    os.replace(tmp, result_path)
+    print('AXIOM_METRICS: ' + json.dumps(row, sort_keys=True))
+
+if args.preflight:
+    emit_preflight()
+    raise SystemExit(0)
 
 use_cuda = torch.cuda.is_available()
 
