@@ -8,6 +8,9 @@ from __future__ import print_function
 
 import argparse
 import csv
+import json
+import tempfile
+import time
 import os
 
 import numpy as np
@@ -38,7 +41,38 @@ parser.add_argument('--no-augment', dest='augment', action='store_false',
 parser.add_argument('--decay', default=1e-4, type=float, help='weight decay')
 parser.add_argument('--alpha', default=1., type=float,
                     help='mixup interpolation coefficient (default: 1)')
+parser.add_argument('--variant', default='mixup-alpha-1', choices=['erm', 'mixup-alpha-1'])
+parser.add_argument('--preflight', action='store_true')
 args = parser.parse_args()
+
+if args.variant == 'erm':
+    args.alpha = 0.0
+
+def emit_preflight():
+    path = os.environ.get('AXIOM_RESULT_PATH', 'result.json')
+    row = {'variant': args.variant, 'test_accuracy': 0.0, 'test_loss': 0.0,
+           'wall_time_seconds': 0.0, 'peak_vram_bytes': 0}
+    payload = {'results': [], 'artifacts': [{'path': 'checkpoint'}],
+               'environment': {'python': os.sys.version}}
+    try:
+        with open(path) as f:
+            old = json.load(f)
+            if isinstance(old, dict): payload.update({k: old[k] for k in ('results','artifacts','environment') if k in old})
+    except (OSError, ValueError):
+        pass
+    rows = payload.get('results') or []
+    rows = [r for r in rows if r.get('variant') != args.variant] + [row]
+    payload['results'] = rows
+    d = os.path.dirname(os.path.abspath(path)) or '.'
+    fd, tmp = tempfile.mkstemp(prefix='.axiom-', dir=d)
+    with os.fdopen(fd, 'w') as f:
+        json.dump(payload, f); f.flush(); os.fsync(f.fileno())
+    os.replace(tmp, path)
+    print('AXIOM_METRICS: ' + json.dumps(row, separators=(',', ':')), flush=True)
+
+if args.preflight:
+    emit_preflight()
+    raise SystemExit(0)
 
 use_cuda = torch.cuda.is_available()
 
