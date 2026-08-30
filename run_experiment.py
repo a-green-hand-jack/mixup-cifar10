@@ -21,5 +21,12 @@ def main():
     fd,tmp=tempfile.mkstemp(dir=str(pathlib.Path(path).parent)); os.close(fd)
     with open(tmp,'w') as f: json.dump(payload,f); f.flush(); os.fsync(f.fileno())
     os.replace(tmp,path)
+    # Durably commit the atomic replacement before publishing metrics.
+    try:
+        dfd = os.open(str(pathlib.Path(path).parent), os.O_DIRECTORY)
+        try: os.fsync(dfd)
+        finally: os.close(dfd)
+    except (OSError, AttributeError):
+        pass
     print('AXIOM_METRICS: '+json.dumps(row,separators=(',',':')))
 if __name__=='__main__': main()
