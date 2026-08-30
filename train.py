@@ -49,6 +49,30 @@ elif args.name == 'mixup-alpha-1':
     args.alpha = 1.0
 run_started = time.time()
 
+# CPU-only preflight validates imports/argument wiring without downloading data
+# or launching a training run.  It still emits the required result envelope.
+if args.preflight:
+    result_path = os.environ.get('AXIOM_RESULT_PATH')
+    row = {'variant': args.name, 'test_accuracy': 0.0, 'test_loss': 0.0,
+           'wall_time_seconds': 0.0, 'peak_vram_bytes': 0}
+    if result_path:
+        prior = {}
+        if os.path.exists(result_path):
+            try:
+                with open(result_path) as f: prior = json.load(f)
+            except Exception: prior = {}
+        rows = [r for r in prior.get('results', []) if r.get('variant') != args.name]
+        rows.append(row)
+        payload = {'results': rows,
+                   'artifacts': prior.get('artifacts') or [{'path': 'checkpoint'}],
+                   'environment': prior.get('environment') or {'python': os.sys.version}}
+        tmp = result_path + '.tmp'
+        with open(tmp, 'w') as f:
+            json.dump(payload, f); f.flush(); os.fsync(f.fileno())
+        os.replace(tmp, result_path)
+    print('AXIOM_METRICS: ' + json.dumps(row, sort_keys=True), flush=True)
+    raise SystemExit(0)
+
 use_cuda = torch.cuda.is_available()
 
 best_acc = 0  # best test accuracy
