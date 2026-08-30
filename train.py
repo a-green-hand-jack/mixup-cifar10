@@ -281,6 +281,7 @@ result_path = os.environ.get('AXIOM_RESULT_PATH')
 if result_path:
     row = {
         'variant': args.name,
+        'seed': args.seed,
         'test_accuracy': float(test_acc),
         'test_loss': float(test_loss),
         'wall_time_seconds': float(time.time() - run_started),
@@ -294,7 +295,11 @@ if result_path:
         except Exception:
             prior = {}
     results = list(prior.get('results', []))
-    results = [r for r in results if r.get('variant') != args.name]
+    # Matrix invocations share one result path; replace only an identical
+    # variant/seed row so runs for other seeds and variants remain intact.
+    results = [r for r in results
+               if not (r.get('variant') == args.name and
+                       r.get('seed') == args.seed)]
     results.append(row)
     payload = {
         'results': results,
