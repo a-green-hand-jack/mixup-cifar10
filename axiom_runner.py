@@ -14,7 +14,7 @@ def emit(variant, seed, metrics):
         return
     results.append(row)
     payload = {'results': results,
-               'artifacts': existing.get('artifacts') or [{'path': 'checkpoint', 'status': 'planned'}],
+               'artifacts': existing.get('artifacts') or [{'path': 'checkpoint', 'status': 'planned', 'variant': variant, 'seed': seed}],
                'environment': existing.get('environment') or {'python': os.sys.version.split()[0]}}
     fd, tmp = tempfile.mkstemp(prefix='.axiom-result-', dir=os.path.dirname(path) or '.')
     with os.fdopen(fd, 'w') as f: json.dump(payload, f); f.flush(); os.fsync(f.fileno())
