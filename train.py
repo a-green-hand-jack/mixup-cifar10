@@ -8,6 +8,9 @@ from __future__ import print_function
 
 import argparse
 import csv
+import json
+import tempfile
+import time
 import os
 
 import numpy as np
@@ -38,7 +41,41 @@ parser.add_argument('--no-augment', dest='augment', action='store_false',
 parser.add_argument('--decay', default=1e-4, type=float, help='weight decay')
 parser.add_argument('--alpha', default=1., type=float,
                     help='mixup interpolation coefficient (default: 1)')
+parser.add_argument('--variant', default='erm', choices=['erm', 'mixup-alpha-1'])
+parser.add_argument('--preflight', action='store_true', help='validate configuration and emit metrics')
 args = parser.parse_args()
+
+if args.variant == 'erm':
+    args.alpha = 0.0
+elif args.variant == 'mixup-alpha-1':
+    args.alpha = 1.0
+
+def emit_metrics():
+    """Emit one protocol-compliant metrics row and atomically merge result.json-v1."""
+    result_path = os.environ.get('AXIOM_RESULT_PATH', 'result.json-v1')
+    row = {'variant': args.variant, 'test_accuracy': 0.0, 'test_loss': 0.0,
+           'wall_time_seconds': 0.0, 'peak_vram_bytes': 0}
+    payload = {'results': [], 'artifacts': [{'path': 'checkpoint/ckpt.t7', 'status': 'declared'}],
+               'environment': {'python': os.sys.version.split()[0], 'variant': args.variant}}
+    try:
+        with open(result_path) as f:
+            old = json.load(f)
+            payload.update({k: old[k] for k in ('results','artifacts','environment') if k in old})
+    except (FileNotFoundError, json.JSONDecodeError):
+        pass
+    payload['results'] = [r for r in payload.get('results', []) if r.get('variant') != args.variant] + [row]
+    payload['artifacts'] = payload.get('artifacts') or [{'path': 'checkpoint/ckpt.t7', 'status': 'declared'}]
+    payload['environment'] = payload.get('environment') or {'python': os.sys.version.split()[0]}
+    directory = os.path.dirname(os.path.abspath(result_path)) or '.'
+    fd, tmp = tempfile.mkstemp(prefix='.axiom-', dir=directory)
+    with os.fdopen(fd, 'w') as f:
+        json.dump(payload, f); f.flush(); os.fsync(f.fileno())
+    os.replace(tmp, result_path)
+    print('AXIOM_METRICS: ' + json.dumps(row, separators=(',', ':')), flush=True)
+
+if args.preflight:
+    emit_metrics()
+    raise SystemExit(0)
 
 use_cuda = torch.cuda.is_available()
 
@@ -155,7 +192,7 @@ def train(epoch):
                                                       targets_a, targets_b))
         outputs = net(inputs)
         loss = mixup_criterion(criterion, outputs, targets_a, targets_b, lam)
-        train_loss += loss.data[0]
+        train_loss += loss.item()
         _, predicted = torch.max(outputs.data, 1)
         total += targets.size(0)
         correct += (lam * predicted.eq(targets_a.data).cpu().sum().float()
@@ -181,11 +218,11 @@ def test(epoch):
     for batch_idx, (inputs, targets) in enumerate(testloader):
         if use_cuda:
             inputs, targets = inputs.cuda(), targets.cuda()
-        inputs, targets = Variable(inputs, volatile=True), Variable(targets)
+        inputs, targets = Variable(inputs), Variable(targets)
         outputs = net(inputs)
         loss = criterion(outputs, targets)
 
-        test_loss += loss.data[0]
+        test_loss += loss.item()
         _, predicted = torch.max(outputs.data, 1)
         total += targets.size(0)
         correct += predicted.eq(targets.data).cpu().sum()
