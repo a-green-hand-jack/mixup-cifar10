@@ -1,0 +1,28 @@
+{
+  "code_sha": "eaff31ab397a90fbc0a4aac71fb5311144b3608b",
+  "dataset": {
+    "artifacts": [
+      {
+        "digest": {
+          "algorithm": "md5",
+          "value": "c58f30108f718f92721af3b95e74349a"
+        },
+        "path": "cifar-10-python.tar.gz",
+        "provenance": "Toronto CIFAR-10 publisher checksum"
+      }
+    ],
+    "name": "CIFAR-10",
+    "revision": "cifar-10-python",
+    "source": "https://www.cs.toronto.edu/~kriz/cifar-10-python.tar.gz",
+    "split": "official train/test",
+    "split_metadata": {
+      "test_rows": 10000,
+      "train_rows": 50000
+    }
+  },
+  "matrix_count": 6,
+  "plan_digest": "819dfdd77ad8b8a0e94739ddec8f1ffca0cd0bb4074b95ecaec3b5ec765d6145",
+  "plan_id": "mixup-cifar10-resnet18-20260830b",
+  "platform": "macOS-26.5.2-arm64-arm-64bit-Mach-O",
+  "python": "3.14.5"
+}
