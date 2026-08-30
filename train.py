@@ -53,7 +53,7 @@ run_started = time.time()
 # or launching a training run.  It still emits the required result envelope.
 if args.preflight:
     result_path = os.environ.get('AXIOM_RESULT_PATH')
-    row = {'variant': args.name, 'test_accuracy': 0.0, 'test_loss': 0.0,
+    row = {'variant': args.name, 'seed': args.seed, 'test_accuracy': 0.0, 'test_loss': 0.0,
            'wall_time_seconds': 0.0, 'peak_vram_bytes': 0}
     if result_path:
         prior = {}
@@ -61,7 +61,9 @@ if args.preflight:
             try:
                 with open(result_path) as f: prior = json.load(f)
             except Exception: prior = {}
-        rows = [r for r in prior.get('results', []) if r.get('variant') != args.name]
+        # Preserve prior matrix rows; only replace an identical variant/seed retry.
+        rows = [r for r in prior.get('results', [])
+                if not (r.get('variant') == args.name and r.get('seed') == args.seed)]
         rows.append(row)
         payload = {'results': rows,
                    'artifacts': prior.get('artifacts') or [{'path': 'checkpoint'}],
