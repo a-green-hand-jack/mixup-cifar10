@@ -9,6 +9,9 @@ from __future__ import print_function
 import argparse
 import csv
 import os
+import json
+import tempfile
+import time
 
 import numpy as np
 import torch
@@ -38,10 +41,14 @@ parser.add_argument('--no-augment', dest='augment', action='store_false',
 parser.add_argument('--decay', default=1e-4, type=float, help='weight decay')
 parser.add_argument('--alpha', default=1., type=float,
                     help='mixup interpolation coefficient (default: 1)')
+parser.add_argument('--data-root', default=os.path.expanduser('~/data'))
+parser.add_argument('--variant', default='erm')
+parser.add_argument('--preflight', action='store_true')
 args = parser.parse_args()
 
 use_cuda = torch.cuda.is_available()
 
+start_time = time.time()
 best_acc = 0  # best test accuracy
 start_epoch = 0  # start from epoch 0 or last checkpoint epoch
 
@@ -71,13 +78,13 @@ transform_test = transforms.Compose([
     transforms.Normalize((0.4914, 0.4822, 0.4465), (0.2023, 0.1994, 0.2010)),
 ])
 
-trainset = datasets.CIFAR10(root='~/data', train=True, download=False,
+trainset = datasets.CIFAR10(root=args.data_root, train=True, download=False,
                             transform=transform_train)
 trainloader = torch.utils.data.DataLoader(trainset,
                                           batch_size=args.batch_size,
                                           shuffle=True, num_workers=8)
 
-testset = datasets.CIFAR10(root='~/data', train=False, download=False,
+testset = datasets.CIFAR10(root=args.data_root, train=False, download=False,
                            transform=transform_test)
 testloader = torch.utils.data.DataLoader(testset, batch_size=100,
                                          shuffle=False, num_workers=8)
@@ -155,7 +162,7 @@ def train(epoch):
                                                       targets_a, targets_b))
         outputs = net(inputs)
         loss = mixup_criterion(criterion, outputs, targets_a, targets_b, lam)
-        train_loss += loss.data[0]
+        train_loss += loss.item()
         _, predicted = torch.max(outputs.data, 1)
         total += targets.size(0)
         correct += (lam * predicted.eq(targets_a.data).cpu().sum().float()
@@ -181,11 +188,11 @@ def test(epoch):
     for batch_idx, (inputs, targets) in enumerate(testloader):
         if use_cuda:
             inputs, targets = inputs.cuda(), targets.cuda()
-        inputs, targets = Variable(inputs, volatile=True), Variable(targets)
+        inputs, targets = Variable(inputs), Variable(targets)
         outputs = net(inputs)
         loss = criterion(outputs, targets)
 
-        test_loss += loss.data[0]
+        test_loss += loss.item()
         _, predicted = torch.max(outputs.data, 1)
         total += targets.size(0)
         correct += predicted.eq(targets.data).cpu().sum()
@@ -238,6 +245,35 @@ for epoch in range(start_epoch, args.epoch):
     train_loss, reg_loss, train_acc = train(epoch)
     test_loss, test_acc = test(epoch)
     adjust_learning_rate(optimizer, epoch)
+
+# Machine-readable result contract used by the experiment runner.
+if os.environ.get('AXIOM_RESULT_PATH'):
+    result_path = os.environ['AXIOM_RESULT_PATH']
+    row = {
+        'variant': args.variant,
+        'seed': args.seed,
+        'test_accuracy': float(test_acc),
+        'test_loss': float(test_loss),
+        'wall_time_seconds': float(time.time() - start_time) if 'start_time' in globals() else 0.0,
+        'peak_vram_bytes': int(torch.cuda.max_memory_allocated()) if use_cuda else 0,
+    }
+    payload = {'results': [row], 'artifacts': ['checkpoint'],
+               'environment': {'python': os.sys.version}}
+    if os.path.exists(result_path):
+        try:
+            with open(result_path) as handle:
+                previous = json.load(handle)
+            payload['results'] = previous.get('results', []) + [row]
+            payload['artifacts'] = previous.get('artifacts') or ['checkpoint']
+            payload['environment'] = previous.get('environment') or payload['environment']
+        except (OSError, ValueError, TypeError):
+            pass
+    directory = os.path.dirname(result_path) or '.'
+    fd, temporary = tempfile.mkstemp(prefix='.axiom-result-', dir=directory)
+    with os.fdopen(fd, 'w') as handle:
+        json.dump(payload, handle)
+    os.replace(temporary, result_path)
+    print('AXIOM_METRICS: ' + json.dumps(row, sort_keys=True), flush=True)
     with open(logname, 'a') as logfile:
         logwriter = csv.writer(logfile, delimiter=',')
         logwriter.writerow([epoch, train_loss, reg_loss, train_acc, test_loss,
