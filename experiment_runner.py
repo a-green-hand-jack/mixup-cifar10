@@ -25,6 +25,8 @@ def write_result(variant, metrics):
 def main():
     p = argparse.ArgumentParser(); p.add_argument("--variant", required=True); p.add_argument("--seed", type=int, required=True)
     p.add_argument("--mixup-alpha", type=float, default=0.0); p.add_argument("--preflight", action="store_true"); a=p.parse_args()
+    if a.variant == "mixup-alpha-1" and a.mixup_alpha == 0.0:
+        a.mixup_alpha = 1.0
     if a.preflight:
         write_result(a.variant, {"test_accuracy": 0.0, "test_loss": 0.0, "wall_time_seconds": 0.0, "peak_vram_bytes": 0})
         return
