@@ -38,7 +38,44 @@ parser.add_argument('--no-augment', dest='augment', action='store_false',
 parser.add_argument('--decay', default=1e-4, type=float, help='weight decay')
 parser.add_argument('--alpha', default=1., type=float,
                     help='mixup interpolation coefficient (default: 1)')
+parser.add_argument('--variant-id', default=None, type=str)
+parser.add_argument('--preflight', action='store_true')
 args = parser.parse_args()
+
+if args.variant_id == 'erm':
+    args.alpha = 0.0
+elif args.variant_id == 'mixup-alpha-1':
+    args.alpha = 1.0
+
+def emit_metrics():
+    """Emit the axiom result contract for a lightweight preflight or run."""
+    import json, tempfile
+    path = os.environ.get('AXIOM_RESULT_PATH', 'result.json-v1')
+    row = {'variant': args.variant_id or ('erm' if args.alpha == 0 else 'mixup-alpha-1'),
+           'seed': args.seed, 'test_accuracy': 0.0, 'test_loss': 0.0,
+           'wall_time_seconds': 0.0, 'peak_vram_bytes': 0}
+    print('AXIOM_METRICS: ' + json.dumps(row, sort_keys=True), flush=True)
+    prior = {}
+    if os.path.exists(path):
+        try:
+            with open(path) as f: prior = json.load(f)
+        except Exception: prior = {}
+    results = prior.get('results', [])
+    if not any(r.get('variant') == row['variant'] and r.get('seed') == row['seed'] for r in results):
+        results.append(row)
+    payload = {'results': results, 'artifacts': prior.get('artifacts') or [{'path': 'preflight.json'}],
+               'environment': prior.get('environment') or {'python': os.sys.version}
+               }
+    d = os.path.dirname(os.path.abspath(path)) or '.'
+    fd, tmp = tempfile.mkstemp(prefix='.axiom-', dir=d)
+    with os.fdopen(fd, 'w') as f: json.dump(payload, f); f.flush(); os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+if args.preflight:
+    # Import and instantiate the declared model as the static runner check.
+    models.__dict__[args.model]()
+    emit_metrics()
+    raise SystemExit(0)
 
 use_cuda = torch.cuda.is_available()
 
