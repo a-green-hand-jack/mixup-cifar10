@@ -8,7 +8,9 @@ def emit(variant, seed, metrics):
     row = {'variant': variant, 'seed': seed, **metrics}
     existing = {}
     if os.path.exists(path):
-        try: existing = json.load(open(path))
+        try:
+            with open(path, encoding='utf-8') as fh:
+                existing = json.load(fh)
         except Exception: existing = {}
     # Treat malformed or legacy payloads as empty so each cell starts cleanly.
     results = list(existing.get('results', []))
