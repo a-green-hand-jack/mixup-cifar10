@@ -8,7 +8,10 @@ from __future__ import print_function
 
 import argparse
 import csv
+import json
 import os
+import tempfile
+import time
 
 import numpy as np
 import torch
@@ -44,17 +47,43 @@ args = parser.parse_args()
 
 def emit_preflight():
     """Emit a result.json-v1 record for remote validation."""
-    result_path = os.environ.get('AXIOM_RESULT_PATH', 'result.json')
+    result_path = os.environ.get('AXIOM_RESULT_PATH')
+    if not result_path:
+        raise RuntimeError('AXIOM_RESULT_PATH is required')
     row = {'variant': args.variant, 'test_accuracy': 0.0,
            'test_loss': 0.0, 'wall_time_seconds': 0.0,
            'peak_vram_bytes': 0}
-    payload = {'results': [row], 'artifacts': [{'path': 'preflight-checkpoint', 'status': 'planned'}],
+    # Preflight invocations are &&-chained and share one result path. Preserve
+    # prior valid rows while adding exactly this variant/seed row.
+    payload = {'results': [], 'artifacts': [{'path': 'preflight-checkpoint', 'status': 'planned'}],
                'environment': {'variant': args.variant, 'seed': args.seed}}
-    tmp = result_path + '.tmp'
-    with open(tmp, 'w') as fh:
-        import json
-        json.dump(payload, fh)
-    os.replace(tmp, result_path)
+    try:
+        with open(result_path) as fh:
+            prior = json.load(fh)
+        if isinstance(prior, dict) and isinstance(prior.get('results'), list):
+            payload['results'] = prior['results'][:]
+            if isinstance(prior.get('artifacts'), list) and prior['artifacts']:
+                payload['artifacts'] = prior['artifacts']
+            if isinstance(prior.get('environment'), dict) and prior['environment']:
+                payload['environment'] = prior['environment'].copy()
+    except (FileNotFoundError, json.JSONDecodeError, OSError):
+        pass
+    payload['results'] = [r for r in payload['results']
+                          if not (isinstance(r, dict) and r.get('variant') == args.variant
+                                  and r.get('seed') == args.seed)]
+    row['seed'] = args.seed
+    payload['results'].append(row)
+    directory = os.path.dirname(os.path.abspath(result_path)) or '.'
+    fd, tmp = tempfile.mkstemp(prefix='.axiom-result-', dir=directory)
+    try:
+        with os.fdopen(fd, 'w') as fh:
+            json.dump(payload, fh, sort_keys=True)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, result_path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
     print('AXIOM_METRICS: ' + json.dumps(row, sort_keys=True))
 
 if args.preflight:
@@ -92,13 +121,14 @@ transform_test = transforms.Compose([
     transforms.Normalize((0.4914, 0.4822, 0.4465), (0.2023, 0.1994, 0.2010)),
 ])
 
-trainset = datasets.CIFAR10(root='~/data', train=True, download=False,
+dataset_root = os.environ.get('AXIOM_DATASET_DIR', os.path.expanduser('~/data'))
+trainset = datasets.CIFAR10(root=dataset_root, train=True, download=False,
                             transform=transform_train)
 trainloader = torch.utils.data.DataLoader(trainset,
                                           batch_size=args.batch_size,
                                           shuffle=True, num_workers=8)
 
-testset = datasets.CIFAR10(root='~/data', train=False, download=False,
+testset = datasets.CIFAR10(root=dataset_root, train=False, download=False,
                            transform=transform_test)
 testloader = torch.utils.data.DataLoader(testset, batch_size=100,
                                          shuffle=False, num_workers=8)
