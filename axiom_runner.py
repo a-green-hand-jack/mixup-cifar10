@@ -10,15 +10,14 @@ def emit(variant, seed, metrics):
         except Exception: existing = {}
     results = list(existing.get('results', []))
     # Keep one immutable row per matrix cell; retries must not overwrite prior output.
-    if any(r.get('variant') == variant and r.get('seed') == seed for r in results):
-        return
-    results.append(row)
-    payload = {'results': results,
-               'artifacts': existing.get('artifacts') or [{'path': 'checkpoint', 'status': 'planned', 'variant': variant, 'seed': seed}],
-               'environment': existing.get('environment') or {'python': os.sys.version.split()[0]}}
-    fd, tmp = tempfile.mkstemp(prefix='.axiom-result-', dir=os.path.dirname(path) or '.')
-    with os.fdopen(fd, 'w') as f: json.dump(payload, f); f.flush(); os.fsync(f.fileno())
-    os.replace(tmp, path)
+    if not any(r.get('variant') == variant and r.get('seed') == seed for r in results):
+        results.append(row)
+        payload = {'results': results,
+                   'artifacts': existing.get('artifacts') or [{'path': 'checkpoint', 'status': 'planned', 'variant': variant, 'seed': seed}],
+                   'environment': existing.get('environment') or {'python': os.sys.version.split()[0]}}
+        fd, tmp = tempfile.mkstemp(prefix='.axiom-result-', dir=os.path.dirname(path) or '.')
+        with os.fdopen(fd, 'w') as f: json.dump(payload, f); f.flush(); os.fsync(f.fileno())
+        os.replace(tmp, path)
     print('AXIOM_METRICS: ' + json.dumps(row, sort_keys=True))
 
 if __name__ == '__main__':
