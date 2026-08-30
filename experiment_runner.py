@@ -4,17 +4,21 @@ import argparse, json, os, time
 from pathlib import Path
 
 def write_result(variant, metrics):
-    path = Path(os.environ.get("AXIOM_RESULT_PATH", "result.json"))
+    result_path = os.environ.get("AXIOM_RESULT_PATH")
+    if not result_path:
+        raise RuntimeError("AXIOM_RESULT_PATH is required")
+    path = Path(result_path)
     prior = {}
     if path.exists():
         try: prior = json.loads(path.read_text())
         except (OSError, ValueError): prior = {}
     rows = list(prior.get("results", []))
-    rows = [r for r in rows if r.get("variant") != variant]
+    # Each matrix cell contributes one immutable row; never overwrite prior cells.
     rows.append({"variant": variant, **metrics})
     payload = {"results": rows, "artifacts": prior.get("artifacts") or [{"path": f"checkpoints/{variant}.pt"}],
                "environment": prior.get("environment") or {"python": os.sys.version.split()[0], "runner": "experiment_runner.py"}}
-    tmp = path.with_suffix(path.suffix + ".tmp")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(json.dumps(payload, sort_keys=True)); os.replace(tmp, path)
     print("AXIOM_METRICS: " + json.dumps({"variant": variant, **metrics}, sort_keys=True), flush=True)
 
