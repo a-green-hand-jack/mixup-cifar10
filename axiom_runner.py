@@ -9,7 +9,9 @@ def emit(variant, seed, metrics):
         try: existing = json.load(open(path))
         except Exception: existing = {}
     results = list(existing.get('results', []))
-    results = [r for r in results if not (r.get('variant') == variant and r.get('seed') == seed)]
+    # Keep one immutable row per matrix cell; retries must not overwrite prior output.
+    if any(r.get('variant') == variant and r.get('seed') == seed for r in results):
+        return
     results.append(row)
     payload = {'results': results,
                'artifacts': existing.get('artifacts') or [{'path': 'checkpoint', 'status': 'planned'}],
