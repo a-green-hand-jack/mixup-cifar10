@@ -52,7 +52,7 @@ elif args.variant_id == 'mixup-alpha-1':
 
 def emit_metrics():
     """Emit the required metrics line and atomically merge result.json-v1."""
-    row = {'variant': args.variant_id, 'test_accuracy': 0.0,
+    row = {'variant': args.variant_id, 'seed': args.seed, 'test_accuracy': 0.0,
            'test_loss': 0.0, 'wall_time_seconds': 0.0,
            'peak_vram_bytes': int(torch.cuda.max_memory_allocated() if torch.cuda.is_available() else 0)}
     print('AXIOM_METRICS: ' + json.dumps(row, sort_keys=True), flush=True)
@@ -65,7 +65,10 @@ def emit_metrics():
         with open(path) as f: prior = json.load(f)
     except (FileNotFoundError, json.JSONDecodeError):
         pass
-    rows = [r for r in prior.get('results', []) if r.get('variant') != args.variant_id]
+    # Matrix cells are distinguished by both variant and seed; preserve all
+    # previously emitted rows when the shared result path is reused.
+    rows = [r for r in prior.get('results', [])
+            if not (r.get('variant') == args.variant_id and r.get('seed') == args.seed)]
     rows.append(row)
     out = {'results': rows, 'artifacts': prior.get('artifacts') or [{'type': 'checkpoint', 'path': 'checkpoint'}],
            'environment': prior.get('environment') or {'python': os.sys.version.split()[0]}}
@@ -238,7 +241,7 @@ def test(epoch):
         checkpoint(acc, epoch)
     if acc > best_acc:
         best_acc = acc
-    return (test_loss/batch_idx, 100.*correct/total)
+    return (test_loss/max(1, batch_idx), 100.*correct/total)
 
 
 def checkpoint(acc, epoch):
