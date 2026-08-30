@@ -32,6 +32,13 @@ def emit(variant, seed, metrics):
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp, path)
+        # Ensure the atomic replacement is durable before reporting metrics.
+        try:
+            dir_fd = os.open(os.path.dirname(path) or '.', os.O_DIRECTORY)
+            try: os.fsync(dir_fd)
+            finally: os.close(dir_fd)
+        except (OSError, AttributeError):
+            pass
     print('AXIOM_METRICS: ' + json.dumps(row, sort_keys=True))
 
 if __name__ == '__main__':
