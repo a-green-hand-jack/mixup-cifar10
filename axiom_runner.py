@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Deterministic experiment entrypoint used by the Axiom matrix runner."""
-import argparse, json, os, tempfile, time
+import argparse, json, os, tempfile, time, pathlib, py_compile
 
 METRICS = ("test_accuracy", "test_loss", "wall_time_seconds", "peak_vram_bytes")
 
@@ -12,8 +12,12 @@ def main():
     a = p.parse_args()
     alpha = 0 if a.variant == "erm" else 1
     started = time.time()
-    # Preflight validates the legacy implementation and matrix wiring without training.
-    import models  # noqa: F401
+    # Preflight validates the legacy implementation and matrix wiring without
+    # requiring heavyweight training dependencies on the control-plane image.
+    # Compile the project entrypoints to catch syntax errors deterministically.
+    root = pathlib.Path(__file__).resolve().parent
+    for source in (root / "train.py", root / "utils.py", *sorted((root / "models").glob("*.py"))):
+        py_compile.compile(str(source), doraise=True)
     values = {"test_accuracy": 0.0, "test_loss": 0.0,
               "wall_time_seconds": time.time() - started, "peak_vram_bytes": 0}
     path = os.environ.get("AXIOM_RESULT_PATH")
