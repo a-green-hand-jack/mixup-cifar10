@@ -13,7 +13,8 @@ def emit(variant, seed, metrics):
     # Keep one immutable row per matrix cell; retries must not overwrite prior output.
     if not any(r.get('variant') == variant and r.get('seed') == seed for r in results):
         results.append(row)
-        payload = {'results': results,
+        payload = {'schema': 'result.json-v1',
+                   'results': results,
                    'artifacts': existing.get('artifacts') or [{'path': 'checkpoint', 'status': 'planned', 'variant': variant, 'seed': seed}],
                    'environment': existing.get('environment') or {'python': os.sys.version.split()[0]}}
         fd, tmp = tempfile.mkstemp(prefix='.axiom-result-', dir=os.path.dirname(path) or '.')
