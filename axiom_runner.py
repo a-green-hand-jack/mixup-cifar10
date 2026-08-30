@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import argparse, json, os, tempfile
+# Axiom matrix runner: deterministic result.json-v1 emission.
 
 def emit(variant, seed, metrics):
     path = os.environ['AXIOM_RESULT_PATH']
