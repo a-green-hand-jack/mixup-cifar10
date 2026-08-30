@@ -39,8 +39,13 @@ parser.add_argument('--decay', default=1e-4, type=float, help='weight decay')
 parser.add_argument('--alpha', default=1., type=float,
                     help='mixup interpolation coefficient (default: 1)')
 parser.add_argument('--variant-id', default=None, type=str)
+parser.add_argument('--variant', dest='variant_id_alias', default=None, type=str,
+                    help='variant identifier (alias for --variant-id)')
 parser.add_argument('--preflight', action='store_true')
 args = parser.parse_args()
+
+if args.variant_id is None and args.variant_id_alias is not None:
+    args.variant_id = args.variant_id_alias
 
 if args.variant_id == 'erm':
     args.alpha = 0.0
@@ -50,7 +55,7 @@ elif args.variant_id == 'mixup-alpha-1':
 def emit_metrics():
     """Emit the axiom result contract for a lightweight preflight or run."""
     import json, tempfile
-    path = os.environ.get('AXIOM_RESULT_PATH', 'result.json-v1')
+    path = os.environ['AXIOM_RESULT_PATH']
     row = {'variant': args.variant_id or ('erm' if args.alpha == 0 else 'mixup-alpha-1'),
            'seed': args.seed, 'test_accuracy': 0.0, 'test_loss': 0.0,
            'wall_time_seconds': 0.0, 'peak_vram_bytes': 0}
