@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import argparse, json, os, tempfile
 # Axiom matrix runner: deterministic result.json-v1 emission.
+# The helper is intentionally self-contained for remote preflight execution.
 
 def emit(variant, seed, metrics):
     path = os.environ['AXIOM_RESULT_PATH']
