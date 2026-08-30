@@ -9,6 +9,7 @@ def emit(variant, seed, metrics):
     if os.path.exists(path):
         try: existing = json.load(open(path))
         except Exception: existing = {}
+    # Treat malformed or legacy payloads as empty so each cell starts cleanly.
     results = list(existing.get('results', []))
     # Keep one immutable row per matrix cell; retries must not overwrite prior output.
     if not any(r.get('variant') == variant and r.get('seed') == seed for r in results):
