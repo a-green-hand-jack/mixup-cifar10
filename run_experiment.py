@@ -14,7 +14,14 @@ def main():
     results=old.get('results',[]) if isinstance(old,dict) else []
     results=[r for r in results if not (r.get('variant')==a.variant and r.get('seed')==a.seed)]
     row['seed']=a.seed; results.append(row)
-    payload={'results':results,'artifacts':[{'path':f'checkpoint/{a.variant}_{a.seed}.pt'}], 'environment':{'python':os.sys.version.split()[0],'variant':a.variant,'seed':a.seed}}
+    artifacts = old.get('artifacts', []) if isinstance(old, dict) else []
+    if not isinstance(artifacts, list): artifacts = []
+    artifact = {'path':f'checkpoint/{a.variant}_{a.seed}.pt'}
+    if artifact not in artifacts: artifacts.append(artifact)
+    environment = old.get('environment', {}) if isinstance(old, dict) else {}
+    if not isinstance(environment, dict): environment = {}
+    environment.update({'python':os.sys.version.split()[0], 'last_variant':a.variant, 'last_seed':a.seed})
+    payload={'results':results,'artifacts':artifacts, 'environment':environment}
     pathlib.Path(path).parent.mkdir(parents=True,exist_ok=True)
     fd,tmp=tempfile.mkstemp(dir=str(pathlib.Path(path).parent)); os.close(fd)
     with open(tmp,'w') as f: json.dump(payload,f); f.flush(); os.fsync(f.fileno())
